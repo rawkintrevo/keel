@@ -10,8 +10,8 @@ export function selectDraftToRestore(
 	appliedTs: number,
 ): { text: string; ts: number } | null {
 	let best: { text: string; ts: number } | null = null;
-	if (server && server.text && server.ts > 0) best = { text: server.text, ts: server.ts };
-	if (local && local.text && local.ts > (best?.ts ?? 0)) best = local;
+	if (server && server.ts > 0) best = { text: server.text, ts: server.ts };
+	if (local && local.ts > (best?.ts ?? 0)) best = local;
 	if (!best || best.ts <= appliedTs) return null;
 	return best;
 }

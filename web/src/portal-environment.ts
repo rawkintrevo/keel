@@ -1,3 +1,4 @@
+import { validPortalValue, validPortalEntries, PORTAL_STORAGE_VERSION } from "../../shared/portal-storage";
 import { relayBase } from "./base-url";
 
 export function createMemoryStorage(onChange?: (key: string, value: string | null) => void): Storage {
@@ -30,10 +31,14 @@ export function createMemoryStorage(onChange?: (key: string, value: string | nul
 	};
 }
 
+const bridges = new WeakMap<Window, { id: string; writable: boolean; restoring: boolean }>();
+
 export function installPortalEnvironment(target: Window): boolean {
 	const base = relayBase(target.location.pathname);
 	if (!base) return false;
 	let opaque = false;
+	const bridge = { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, writable: false, restoring: false };
+	bridges.set(target, bridge);
 	for (const name of ["localStorage", "sessionStorage"] as const) {
 		try {
 			void target[name];
@@ -45,8 +50,11 @@ export function installPortalEnvironment(target: Window): boolean {
 				value: createMemoryStorage(
 					name === "localStorage"
 						? (key, value) => {
-								if (key === "pi-theme") {
-									target.parent.postMessage({ type: "device-portal-theme-write", value }, target.location.origin);
+								if (bridge.writable && !bridge.restoring && validPortalValue(key, value)) {
+									target.parent.postMessage(
+										{ type: "device-portal-storage-write", id: bridge.id, key, value },
+										target.location.origin,
+									);
 								}
 							}
 						: undefined,
@@ -83,7 +91,10 @@ export function installPortalEnvironment(target: Window): boolean {
 	return true;
 }
 
-export function restorePortalTheme(target: Window, timeoutMs = 500): Promise<void> {
+/** Fail closed on timeout: startup may continue, but defaults must never replace saved data. */
+export function restorePortalStorage(target: Window, timeoutMs = 1500): Promise<void> {
+	const bridge = bridges.get(target);
+	if (!bridge) return Promise.resolve();
 	return new Promise((resolve) => {
 		const finish = () => {
 			clearTimeout(timer);
@@ -94,20 +105,26 @@ export function restorePortalTheme(target: Window, timeoutMs = 500): Promise<voi
 			if (
 				event.source !== target.parent ||
 				event.origin !== target.location.origin ||
-				event.data?.type !== "device-portal-theme"
-			) {
+				event.data?.type !== "device-portal-storage" ||
+				event.data.id !== bridge.id ||
+				event.data.version !== PORTAL_STORAGE_VERSION
+			)
 				return;
-			}
-			const value = event.data.value;
-			if (value === null) target.localStorage.removeItem("pi-theme");
-			else if (typeof value === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(value)) {
-				target.localStorage.setItem("pi-theme", value);
+			const entries: unknown = event.data.entries;
+			if (validPortalEntries(entries)) {
+				bridge.restoring = true;
+				try {
+					for (const [key, value] of Object.entries(entries)) target.localStorage.setItem(key, value);
+					bridge.writable = true;
+				} finally {
+					bridge.restoring = false;
+				}
 			}
 			finish();
 		};
 		const timer = setTimeout(finish, timeoutMs);
 		target.addEventListener("message", receive);
-		target.parent.postMessage({ type: "device-portal-theme-read" }, target.location.origin);
+		target.parent.postMessage({ type: "device-portal-storage-read", id: bridge.id }, target.location.origin);
 	});
 }
 

@@ -15,6 +15,7 @@ export interface ConversationViewInputs {
 	hostView: SnapshotConversationView;
 	/** 内核自己算的统计（宿主的 `stats` 优先，传 undefined 表示宿主没给）。 */
 	kernelStats?: SnapshotConversationView["stats"];
+	kernelDraft?: SnapshotConversationView["draft"];
 	/** 本对话绑定的原生 CLI 会话（宿主投影优先）。 */
 	kernelNativeCli?: NativeCliConversation;
 	/** 计划看板缓存里这一份（`plan_update` 写的那一份）。 */
@@ -34,9 +35,11 @@ export function projectConversationView(input: ConversationViewInputs): Snapshot
 	const stats = hostView.stats ?? input.kernelStats;
 	const bot =
 		hostView.bot ?? (conv.meta.botId ? { id: conv.meta.botId, name: conv.meta.botName ?? conv.meta.botId } : null);
+	const draft = (input.kernelDraft?.ts ?? 0) > (hostView.draft?.ts ?? 0) ? input.kernelDraft : hostView.draft;
 	const nativeCli = hostView.nativeCli ?? input.kernelNativeCli;
 	return {
 		...hostView,
+		...(draft ? { draft } : {}),
 		isEphemeral: conv.ephemeral,
 		bot,
 		plan: input.plan,

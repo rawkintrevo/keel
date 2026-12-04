@@ -391,3 +391,8 @@ totalExcluded?: number;
 异步遍历与文件读取全程检查取消与服务关闭，目录句柄在每个出口都关闭。每个走过的路径仍做既有工程边界、敏感名、符号链接/junction 与身份校验；这些校验不提供针对敌对本地账号并发操作文件系统的操作系统级隔离。
 
 回归覆盖：`tests/unit/device-center-file-sync.test.ts`（确定性 Unicode 路径、排除与有界摘要、显式拒绝、Windows junction/POSIX 符号链接拒绝、重复/重叠处理、扫描/文件/字节预算与异步取消）。
+
+
+## 沙盒偏好与恢复状态
+
+Hub 打开的设备 UI 的浏览器存储契约、清单和验收见 [portal-storage.md](portal-storage.md)。

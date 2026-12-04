@@ -43,6 +43,17 @@ function hostView(over: Partial<SnapshotConversationView> = {}): SnapshotConvers
 const PLAN = { activeStepId: "a", steps: [] } as unknown as NonNullable<SnapshotConversationView["plan"]>;
 
 describe("projectConversationView", () => {
+	it("includes the newest durable draft or deletion watermark without hiding newer host text", () => {
+		const project = (kernelTs: number, hostTs: number) =>
+			projectConversationView({
+				conv: conv(),
+				hostView: hostView({ draft: { text: "host", ts: hostTs } }),
+				kernelDraft: { text: "", ts: kernelTs },
+				plan: null,
+			});
+		expect(project(20, 10).draft).toEqual({ text: "", ts: 20 });
+		expect(project(10, 20).draft).toEqual({ text: "host", ts: 20 });
+	});
 	it("plan 进快照（缺了它 plan_update 的看板会被下一帧抹掉）", () => {
 		expect(projectConversationView({ conv: conv(), hostView: hostView(), plan: PLAN }).plan).toEqual(PLAN);
 		expect(projectConversationView({ conv: conv(), hostView: hostView(), plan: null }).plan).toBeNull();

@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { allowedPortalKey, validPortalEntries } from "../../shared/portal-storage";
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { wrapperHtml } from "../../server/device-center/path-portal.js";
 import { relayBase, resolveBase, withAppBase } from "../../web/src/base-url.js";
-import { createMemoryStorage, installPortalEnvironment, restorePortalTheme } from "../../web/src/portal-environment.js";
+import {
+	createMemoryStorage,
+	installPortalEnvironment,
+	restorePortalStorage,
+} from "../../web/src/portal-environment.js";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -218,75 +223,152 @@ function portal(storage: Storage, scope = ["account", "dev"], capability = "cap"
 	return { target, sendToWrapper, sendToChild };
 }
 
-describe("remote theme persistence", () => {
-	it("restores the theme after reopening with a new capability, isolated by account and device", async () => {
+describe("remote browser persistence", () => {
+	it("round-trips every explicit allowed preference and rejects capacity overflow", async () => {
+		const contract = readFileSync(new URL("../../shared/portal-storage.ts", import.meta.url), "utf8");
+		const keys = [...new Set([...contract.matchAll(/"([^"\n]+)"/g)].map((m) => m[1]).filter(allowedPortalKey))];
+		const storage = createMemoryStorage(),
+			first = portal(storage);
+		await restorePortalStorage(first.target);
+		for (const key of keys) first.target.localStorage.setItem(key, key === "pi-web-ui:theme" ? "nord" : "sample");
+		await Promise.resolve();
+		const next = portal(storage);
+		await restorePortalStorage(next.target);
+		for (const key of keys)
+			expect(next.target.localStorage.getItem(key)).toBe(key === "pi-web-ui:theme" ? "nord" : "sample");
+		expect(
+			validPortalEntries(
+				Object.fromEntries(Array.from({ length: 513 }, (_, i) => [`pi-web-ui:composer-draft:${i}`, "x"])),
+			),
+		).toBe(false);
+		expect(validPortalEntries({ "pi-web-ui:wallpaper": "x".repeat(512 * 1024 + 1) })).toBe(false);
+	});
+
+	it.each(["nord", "none"])("migrates compatible legacy parent theme %s", async (value) => {
 		const storage = createMemoryStorage();
 		const first = portal(storage);
-		await restorePortalTheme(first.target);
-		first.target.localStorage.setItem("pi-theme", "nord");
-		first.target.localStorage.setItem("pi-auth-token", "private-token");
-		first.target.sessionStorage.setItem("pi-theme", "dracula");
+		first.sendToWrapper({ type: "device-portal-theme-write", value });
+		await restorePortalStorage(first.target);
+		expect(first.target.localStorage.getItem("pi-web-ui:theme")).toBe(value);
+		first.target.localStorage.setItem("pi-web-ui:theme", value);
 		await Promise.resolve();
-		expect(storage.length).toBe(1);
-		expect(storage.getItem(storage.key(0)!)).toBe("nord");
+		first.target.localStorage.removeItem("pi-web-ui:theme");
+		await Promise.resolve();
+		const next = portal(storage);
+		await restorePortalStorage(next.target);
+		expect(next.target.localStorage.getItem("pi-web-ui:theme")).toBeNull();
+	});
 
+	it("restores actual themes and all categories after reopen/ticket renewal, isolating accounts/devices", async () => {
+		const storage = createMemoryStorage();
+		const first = portal(storage);
+		await restorePortalStorage(first.target);
+		const values = {
+			"pi-web-ui:theme": "none",
+			"pi-web-ui:wallpaper": '{"enabled":true}',
+			"pi-web-ui:left-panel-width": "320",
+			"pi-web-send-key": "mod-enter",
+			"pi-web-sounds": '{"enabled":false}',
+			"pi-web-notify": "{}",
+			"pi-web-tts": "{}",
+			"pi-web-ui:cost-currency": "EUR",
+			"pi-web-ui:prompt-history": '["recover me"]',
+			"pi-web-ui:composer-draft:session": '{"text":"unsent","ts":10}',
+			"pi-web-recent-projects": '["/work"]',
+			"pi-web-ui.canvas.draft.graph": '{"id":"graph"}',
+		};
+		for (const [key, value] of Object.entries(values)) first.target.localStorage.setItem(key, value);
+		first.target.localStorage.setItem("pi-web-ui:token", "secret");
+		first.target.localStorage.setItem("pi-web-ui:plugin-path-grants", "security");
+		first.target.sessionStorage.setItem("pi_web_qdraft_q", "session only");
+		await Promise.resolve();
 		const reopened = portal(storage, undefined, "rotated-capability");
-		await restorePortalTheme(reopened.target);
-		expect(reopened.target.localStorage.getItem("pi-theme")).toBe("nord");
-		expect(reopened.target.localStorage.getItem("pi-auth-token")).toBeNull();
+		await restorePortalStorage(reopened.target);
+		for (const [key, value] of Object.entries(values)) expect(reopened.target.localStorage.getItem(key)).toBe(value);
+		expect(reopened.target.localStorage.getItem("pi-web-ui:token")).toBeNull();
+		expect(reopened.target.localStorage.getItem("pi-web-ui:plugin-path-grants")).toBeNull();
+		expect(reopened.target.sessionStorage.length).toBe(0);
 		for (const scope of [
 			["another-account", "dev"],
 			["account", "another-device"],
 		]) {
 			const other = portal(storage, scope);
-			await restorePortalTheme(other.target);
-			expect(other.target.localStorage.getItem("pi-theme")).toBeNull();
+			await restorePortalStorage(other.target);
+			expect(other.target.localStorage.length).toBe(0);
 		}
 	});
 
-	it("persists theme removal and clear without exposing other storage keys", async () => {
-		const storage = createMemoryStorage();
-		const { target } = portal(storage);
-		await restorePortalTheme(target);
-		for (const remove of [() => target.localStorage.removeItem("pi-theme"), () => target.localStorage.clear()]) {
-			target.localStorage.setItem("pi-theme", "nord");
-			await Promise.resolve();
-			expect(storage.length).toBe(1);
-			remove();
-			await Promise.resolve();
-			expect(storage.length).toBe(0);
-			const reopened = portal(storage);
-			await restorePortalTheme(reopened.target);
-			expect(reopened.target.localStorage.getItem("pi-theme")).toBeNull();
-		}
-	});
-
-	it("rejects forged wrapper messages, unrelated storage requests and invalid themes", async () => {
+	it("persists deletes and clear without resurrecting a legacy theme", async () => {
 		const storage = createMemoryStorage();
 		const first = portal(storage);
-		first.target.localStorage.setItem("pi-theme", "nord");
-		await Promise.resolve();
-		storage.setItem("hub-secret", "secret");
-		const reopened = portal(storage);
-		const ready = restorePortalTheme(reopened.target);
-		reopened.sendToChild({ type: "device-portal-theme", value: "dracula" }, {} as Window);
-		reopened.sendToChild({ type: "device-portal-theme", value: "dracula" }, reopened.target.parent, "null");
-		await ready;
-		expect(reopened.target.localStorage.getItem("pi-theme")).toBe("nord");
-		const write = { type: "device-portal-theme-write", value: "dracula" };
-		reopened.sendToWrapper(write, {});
-		reopened.sendToWrapper(write, undefined, reopened.target.location.origin);
-		reopened.sendToWrapper({ ...write, value: "../../secret" });
-		reopened.sendToWrapper({ type: "storage-write", key: "hub-secret", value: "stolen" });
-		const another = portal(storage);
-		await restorePortalTheme(another.target);
-		expect(another.target.localStorage.getItem("pi-theme")).toBe("nord");
-		expect(another.target.localStorage.getItem("hub-secret")).toBeNull();
-		expect(storage.getItem("hub-secret")).toBe("secret");
-		expect(storage.length).toBe(2);
+		await restorePortalStorage(first.target);
+		for (const remove of [
+			() => first.target.localStorage.removeItem("pi-web-ui:theme"),
+			() => first.target.localStorage.clear(),
+		]) {
+			first.target.localStorage.setItem("pi-web-ui:theme", "nord");
+			await Promise.resolve();
+			remove();
+			await Promise.resolve();
+			const reopened = portal(storage);
+			await restorePortalStorage(reopened.target);
+			expect(reopened.target.localStorage.getItem("pi-web-ui:theme")).toBeNull();
+		}
 	});
 
-	it("continues startup when an older wrapper does not support theme persistence", async () => {
+	it("rejects forged sources/origins, unknown keys, malformed and oversized writes", async () => {
+		const storage = createMemoryStorage();
+		const first = portal(storage);
+		await restorePortalStorage(first.target);
+		first.target.localStorage.setItem("pi-web-ui:theme", "nord");
+		await Promise.resolve();
+		const before = storage.getItem(storage.key(0)!);
+		const data = { type: "device-portal-storage-write", id: "forged", key: "pi-web-ui:theme", value: "dracula" };
+		first.sendToWrapper(data, {});
+		first.sendToWrapper(data, undefined, first.target.location.origin);
+		first.sendToWrapper(data);
+		first.target.localStorage.setItem("pi-web-ui:theme", "../../secret");
+		first.target.localStorage.setItem("pi-web-ui:prompt-history", "x".repeat(512 * 1024 + 1));
+		first.target.localStorage.setItem("hub-secret", "stolen");
+		await Promise.resolve();
+		expect(storage.getItem(storage.key(0)!)).toBe(before);
+	});
+
+	it("keeps durable data intact after quota failures", async () => {
+		const storage = createMemoryStorage();
+		const first = portal(storage);
+		await restorePortalStorage(first.target);
+		first.target.localStorage.setItem("pi-web-ui:theme", "nord");
+		await Promise.resolve();
+		const before = storage.getItem(storage.key(0)!);
+		storage.setItem = () => {
+			throw new Error("quota");
+		};
+		first.target.localStorage.setItem("pi-web-ui:theme", "dracula");
+		await Promise.resolve();
+		expect(storage.getItem(storage.key(0)!)).toBe(before);
+	});
+
+	it("does not overwrite malformed records or disabled storage", async () => {
+		const storage = createMemoryStorage();
+		const first = portal(storage);
+		await restorePortalStorage(first.target);
+		first.target.localStorage.setItem("pi-web-ui:theme", "nord");
+		await Promise.resolve();
+		const key = storage.key(0)!;
+		storage.setItem(key, "broken");
+		const reopened = portal(storage);
+		await restorePortalStorage(reopened.target);
+		reopened.target.localStorage.setItem("pi-web-ui:theme", "flow-zurich");
+		await Promise.resolve();
+		expect(storage.getItem(key)).toBe("broken");
+		storage.getItem = () => {
+			throw new Error("disabled");
+		};
+		await restorePortalStorage(portal(storage).target);
+	});
+
+	it("continues on timeout without persisting defaults or applying a late response", async () => {
 		vi.useFakeTimers();
 		const { target } = frame();
 		const listeners = new Set();
@@ -295,11 +377,12 @@ describe("remote theme persistence", () => {
 			removeEventListener: (_type: string, listener: unknown) => listeners.delete(listener),
 		});
 		installPortalEnvironment(target);
-		const ready = restorePortalTheme(target);
-		await vi.advanceTimersByTimeAsync(500);
+		const ready = restorePortalStorage(target);
+		await vi.advanceTimersByTimeAsync(1500);
 		await ready;
 		expect(listeners.size).toBe(0);
-		expect(target.localStorage.getItem("pi-theme")).toBeNull();
+		target.localStorage.setItem("pi-web-ui:theme", "flow-zurich");
+		expect(target.parent.postMessage).toHaveBeenCalledTimes(1);
 	});
 });
 
