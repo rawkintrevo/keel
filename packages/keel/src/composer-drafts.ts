@@ -34,6 +34,7 @@ function isValidDraft(d: unknown): d is ComposerDraft {
 interface DraftFileState {
 	cache: Record<string, ComposerDraft> | null;
 	clearedAt: Map<string, number>;
+	operations?: Promise<void>;
 	/** 同一文件只有一个写队列（多个 store 实例共用这份 state，否则并发写仍会互相覆盖）。 */
 	writer?: SerializedJsonWriter;
 }
@@ -111,10 +112,20 @@ export class ComposerDraftsStore {
 	async get(sessionId: string): Promise<{ text: string; ts: number } | undefined> {
 		if (!sessionId) return undefined;
 		const d = (await this.load())[sessionId];
-		return d ? { text: d.text, ts: d.ts } : undefined;
+		return d?.text ? { text: d.text, ts: d.ts } : undefined;
 	}
 
-	async save(sessionId: string, text: string, ts: number): Promise<void> {
+	private enqueue(operation: () => Promise<void>): Promise<void> {
+		const pending = (this.state.operations ?? Promise.resolve()).then(operation);
+		this.state.operations = pending.catch(() => {});
+		return pending;
+	}
+
+	save(sessionId: string, text: string, ts: number): Promise<void> {
+		return this.enqueue(() => this.saveNow(sessionId, text, ts));
+	}
+
+	private async saveNow(sessionId: string, text: string, ts: number): Promise<void> {
 		if (!sessionId || !Number.isFinite(ts)) return;
 		const cut = this.state.clearedAt.get(sessionId);
 		if (cut !== undefined && ts <= cut) return;
@@ -123,10 +134,8 @@ export class ComposerDraftsStore {
 		if (prev && prev.ts > ts) return;
 		const norm = normalizeDraftText(text);
 		if (norm === undefined) {
-			if (map[sessionId] !== undefined) {
-				delete map[sessionId];
-				await this.persist(map);
-			}
+			map[sessionId] = { text: "", ts, updatedAt: Date.now() };
+			await this.persist(map);
 			this.state.clearedAt.set(sessionId, ts);
 			return;
 		}
@@ -135,15 +144,18 @@ export class ComposerDraftsStore {
 		await this.persist(map);
 	}
 
-	async clear(sessionId: string): Promise<void> {
+	clear(sessionId: string): Promise<void> {
+		return this.enqueue(() => this.clearNow(sessionId));
+	}
+
+	private async clearNow(sessionId: string): Promise<void> {
 		if (!sessionId) return;
 		const map = { ...(await this.load()) };
 		const prevTs = map[sessionId]?.ts ?? 0;
-		if (map[sessionId] !== undefined) {
-			delete map[sessionId];
-			await this.persist(map);
-		}
-		this.state.clearedAt.set(sessionId, Math.max(this.state.clearedAt.get(sessionId) ?? 0, prevTs, Date.now()));
+		const ts = Math.max(this.state.clearedAt.get(sessionId) ?? 0, prevTs, Date.now());
+		map[sessionId] = { text: "", ts, updatedAt: Date.now() };
+		await this.persist(map);
+		this.state.clearedAt.set(sessionId, ts);
 	}
 
 	async pruneSessionFile(sessionPath: string): Promise<void> {

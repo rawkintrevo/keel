@@ -136,7 +136,7 @@ describe("selectDraftToRestore", () => {
 	it("两边都空 → 不恢复", () => {
 		expect(selectDraftToRestore(null, null, 0)).toBeNull();
 		expect(selectDraftToRestore(undefined, null, 0)).toBeNull();
-		expect(selectDraftToRestore({ text: "", ts: 5 }, null, 0)).toBeNull();
+		expect(selectDraftToRestore({ text: "", ts: 5 }, null, 0)).toEqual({ text: "", ts: 5 });
 		expect(selectDraftToRestore({ text: "x", ts: 0 }, null, 0)).toBeNull();
 	});
 

@@ -81,6 +81,7 @@ export class ClientRuntime {
 		this.drafts =
 			options.drafts ??
 			new ComposerDraftsStore(join(options.stateStore?.()?.dataDir ?? options.cwd, "composer-drafts.json"));
+		this.drafts.warm();
 		this.publisher = new SnapshotPublisher({
 			transport: options.transport,
 			clock: options.clock,
@@ -357,6 +358,7 @@ export class ClientRuntime {
 		return projectConversationView({
 			conv,
 			hostView: this.options.viewOf?.(conv) ?? emptyView(conv),
+			kernelDraft: this.drafts.peek(this.options.sessions?.get(conv.id)?.session.sessionId ?? conv.id),
 			kernelStats: this.sessionStatsOf(conv),
 			kernelNativeCli: this.nativeCliOf(conv.id),
 			plan: this.options.plans?.()?.getPlan(conv.id, this.options.sessions?.get(conv.id)?.session.sessionId) ?? null,

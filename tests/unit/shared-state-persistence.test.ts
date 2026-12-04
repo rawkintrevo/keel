@@ -270,7 +270,10 @@ describe("shared drafts by file", () => {
 		expect((await a.get("b"))?.text).toBe("two");
 		await b.clear("a");
 		await a.save("c", "three", 3);
-		expect(Object.keys(JSON.parse(readFileSync(path, "utf8"))).sort()).toEqual(["b", "c"]);
+		const stored = JSON.parse(readFileSync(path, "utf8"));
+		expect(Object.keys(stored).sort()).toEqual(["a", "b", "c"]);
+		expect(stored.a.text).toBe("");
+		expect(await a.get("a")).toBeUndefined();
 	});
 	it("isolates watermarks between files and rejects stale empty updates", async () => {
 		const a = new ComposerDraftsStore(file());

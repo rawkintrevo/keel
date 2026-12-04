@@ -11,7 +11,13 @@ function readLocalDraft(key: string): { text: string; ts: number } | null {
 		const raw = localStorage.getItem(key);
 		if (!raw) return null;
 		const o = JSON.parse(raw) as { text?: unknown; ts?: unknown };
-		if (typeof o.text !== "string" || !o.text || typeof o.ts !== "number") return null;
+		if (
+			typeof o.text !== "string" ||
+			typeof o.ts !== "number" ||
+			!Number.isFinite(o.ts) ||
+			Date.now() - o.ts > 30 * 24 * 3600 * 1000
+		)
+			return null;
 		return { text: o.text.slice(0, DRAFT_TEXT_CAP), ts: o.ts };
 	} catch {
 		return null;
@@ -26,6 +32,7 @@ export interface UseComposerDraftOptions {
 	ready: boolean;
 	isTouch: boolean;
 	messagesLength: number;
+	lastUserMessageTs: number;
 	hasGroupDevices: boolean;
 	preserveDraftAcrossConversations: boolean;
 	taRef: RefObject<HTMLTextAreaElement | null>;
@@ -44,6 +51,7 @@ export function useComposerDraft({
 	ready,
 	isTouch,
 	messagesLength,
+	lastUserMessageTs,
 	hasGroupDevices,
 	preserveDraftAcrossConversations,
 	taRef,
@@ -68,8 +76,7 @@ export function useComposerDraft({
 	const persistComposerDraft = (sid: string, localKey: string, text: string, ts: number) => {
 		const capped = text.slice(0, DRAFT_TEXT_CAP);
 		try {
-			if (capped.trim()) localStorage.setItem(localKey, JSON.stringify({ text: capped, ts }));
-			else localStorage.removeItem(localKey);
+			localStorage.setItem(localKey, JSON.stringify({ text: capped, ts }));
 		} catch {}
 		if (!hasGroupDevices) appSend({ type: "draft_update", sessionId: sid, text: capped, ts });
 	};
@@ -91,9 +98,7 @@ export function useComposerDraft({
 		if (draftLocalKey) {
 			const capped = value.slice(0, DRAFT_TEXT_CAP);
 			try {
-				if (capped.trim())
-					localStorage.setItem(draftLocalKey, JSON.stringify({ text: capped, ts: lastEditTsRef.current }));
-				else localStorage.removeItem(draftLocalKey);
+				localStorage.setItem(draftLocalKey, JSON.stringify({ text: capped, ts: lastEditTsRef.current }));
 			} catch {}
 		}
 		if (draftSessionKey && sessionId && connected) {
@@ -111,11 +116,7 @@ export function useComposerDraft({
 	};
 
 	const clearDraftAfterConsume = () => {
-		if (draftLocalKey) {
-			try {
-				localStorage.removeItem(draftLocalKey);
-			} catch {}
-		}
+		if (sessionId && draftLocalKey) persistComposerDraft(sessionId, draftLocalKey, "", Date.now());
 		if (draftTimerRef.current) {
 			clearTimeout(draftTimerRef.current);
 			draftTimerRef.current = null;
@@ -207,13 +208,20 @@ export function useComposerDraft({
 	useEffect(() => {
 		if (!draftSessionKey || !draftLocalKey) return;
 		if (touchedRef.current) return;
-		if (textMirrorRef.current !== "") return;
-		const cappedServer =
-			sessionDraft && sessionDraft.text
-				? { text: sessionDraft.text.slice(0, DRAFT_TEXT_CAP), ts: sessionDraft.ts }
-				: null;
-		const best = selectDraftToRestore(cappedServer, readLocalDraft(draftLocalKey), appliedDraftTsRef.current);
+		if (!ready) return;
+		const cappedServer = sessionDraft
+			? { text: sessionDraft.text.slice(0, DRAFT_TEXT_CAP), ts: sessionDraft.ts }
+			: null;
+		const local = readLocalDraft(draftLocalKey);
+		// A sent message is an authoritative watermark, including group/device paths.
+		const server = lastUserMessageTs > (cappedServer?.ts ?? 0) ? { text: "", ts: lastUserMessageTs } : cappedServer;
+		const best = selectDraftToRestore(server, local, appliedDraftTsRef.current);
 		if (!best) return;
+		if (server && best.ts === server.ts) {
+			try {
+				localStorage.setItem(draftLocalKey, JSON.stringify(best));
+			} catch {}
+		}
 		appliedDraftTsRef.current = best.ts;
 		textMirrorRef.current = best.text;
 		lastEditTsRef.current = best.ts;

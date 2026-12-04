@@ -1,3 +1,4 @@
+import { PORTAL_THEME_KEY } from "../../shared/portal-storage";
 import { useCallback, useEffect, useState } from "react";
 import { requestJson } from "./api-client";
 import { useAppField } from "./app-globals";
@@ -43,7 +44,7 @@ export interface ThemeCatalogResponse {
 	defaultUrl?: string;
 }
 
-const STORAGE_KEY = "pi-web-ui:theme";
+const STORAGE_KEY = PORTAL_THEME_KEY;
 export const DEFAULT_THEME_ID = "flow-zurich";
 const LINK_ID = "theme-stylesheet";
 const THEME_ASSET_REV = Date.now().toString(36);

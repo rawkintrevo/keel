@@ -1600,7 +1600,7 @@ export class UniversalSession implements DispatchSession {
 				await this.store.saveConversation(turn.cwd, conv);
 			}
 
-			this.sessionDrafts.delete(conv.id);
+			this.sessionDrafts.set(conv.id, { text: "", ts: Date.now() });
 			this.emitConversations();
 
 			if (conv.driverSessionId) {
@@ -2490,11 +2490,9 @@ export class UniversalSession implements DispatchSession {
 	}
 
 	saveDraft(sessionId: string, text: string, ts: number): void {
-		if (!text) {
-			this.sessionDrafts.delete(sessionId);
-		} else {
-			this.sessionDrafts.set(sessionId, { text, ts: ts || Date.now() });
-		}
+		const previous = this.sessionDrafts.get(sessionId);
+		if (previous && previous.ts > ts) return;
+		this.sessionDrafts.set(sessionId, { text, ts: ts || Date.now() });
 	}
 
 	async rollbackSession(messageId: string, conversationId?: string, _restoreWorkspace?: boolean): Promise<void> {

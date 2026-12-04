@@ -319,6 +319,10 @@ export const ChatInput = memo(function ChatInput({
 			ready,
 			isTouch: IS_TOUCH,
 			messagesLength: messages.length,
+			lastUserMessageTs: messages.reduce(
+				(latest, message) => (message.role === "user" ? Math.max(latest, message.timestamp ?? 0) : latest),
+				0,
+			),
 			hasGroupDevices: Boolean(groupDevices),
 			preserveDraftAcrossConversations,
 			taRef,
